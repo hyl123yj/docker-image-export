@@ -1,0 +1,31 @@
+name: Export Ubuntu Desktop Image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Pull image
+        run: docker pull --platform=linux/amd64 colinchang/ubuntu-desktop:latest
+
+      - name: Save image as tar
+        run: |
+          docker image save \
+            --output ubuntu-desktop-22.04.tar \
+            colinchang/ubuntu-desktop:latest
+
+      - name: Upload tar for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-desktop-22.04
+          path: ubuntu-desktop-22.04.tar
+          retention-days: 1
+          compression-level: 6
+          if-no-files-found: error
