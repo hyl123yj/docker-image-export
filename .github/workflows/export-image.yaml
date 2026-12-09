@@ -1,4 +1,4 @@
-name: Export Ubuntu Desktop Image
+name: Export Ubuntu Desktop with TigerVNC
 
 on:
   workflow_dispatch:
@@ -9,23 +9,52 @@ permissions:
 jobs:
   export:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
-      - name: Pull image
-        run: docker pull --platform=linux/amd64 colinchang/ubuntu-desktop:latest
+      - name: Create Dockerfile
+        shell: bash
+        run: |
+          mkdir -p image
+          cat > image/Dockerfile <<'EOF'
+          FROM colinchang/ubuntu-desktop:latest
 
-      - name: Save image as tar
+          USER root
+
+          RUN apt-get update \
+              && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                  tigervnc-standalone-server \
+                  tigervnc-common \
+                  tigervnc-tools \
+                  dbus-x11 \
+                  xauth \
+                  xfonts-base \
+              && apt-get clean \
+              && rm -rf /var/lib/apt/lists/*
+          EOF
+
+      - name: Build image
+        run: |
+          docker build --platform=linux/amd64 \
+            -t ubuntu-desktop-tigervnc:22.04 ./image
+
+      - name: Check installed VNC server
+        run: |
+          docker run --rm --entrypoint /bin/bash \
+            ubuntu-desktop-tigervnc:22.04 \
+            -lc 'dpkg-query -W tigervnc-standalone-server && command -v tigervncserver'
+
+      - name: Save image
         run: |
           docker image save \
-            --output ubuntu-desktop-22.04.tar \
-            colinchang/ubuntu-desktop:latest
+            --output ubuntu-desktop-tigervnc-22.04.tar \
+            ubuntu-desktop-tigervnc:22.04
 
-      - name: Upload tar for download
+      - name: Upload tar
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-desktop-22.04
-          path: ubuntu-desktop-22.04.tar
+          name: ubuntu-desktop-tigervnc-22.04
+          path: ubuntu-desktop-tigervnc-22.04.tar
           retention-days: 1
           compression-level: 6
           if-no-files-found: error
