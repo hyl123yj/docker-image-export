@@ -1,4 +1,4 @@
-name: Export Ubuntu Desktop with TigerVNC
+name: Export Platform Ubuntu Desktop
 
 on:
   workflow_dispatch:
@@ -10,7 +10,6 @@ jobs:
   export:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
     steps:
       - name: Create Dockerfile
         shell: bash
@@ -18,15 +17,19 @@ jobs:
           mkdir -p image
           cat > image/Dockerfile <<'EOF'
           FROM colinchang/ubuntu-desktop:latest
-
           USER root
-
           RUN apt-get update \
-              && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+              && DEBIAN_FRONTEND=noninteractive apt-get install -y \
                   tigervnc-standalone-server \
                   tigervnc-common \
+                  tigervnc-xorg-extension \
                   tigervnc-tools \
+                  xfce4 \
+                  xfce4-goodies \
+                  xorg \
                   dbus-x11 \
+                  x11-xserver-utils \
                   xauth \
                   xfonts-base \
               && apt-get clean \
@@ -34,27 +37,34 @@ jobs:
           EOF
 
       - name: Build image
-        run: |
-          docker build --platform=linux/amd64 \
-            -t ubuntu-desktop-tigervnc:22.04 ./image
+        run: docker build --platform=linux/amd64 -t ubuntu-desktop-platform:22.04 ./image
 
-      - name: Check installed VNC server
+      - name: Verify packages and desktop commands
+        shell: bash
         run: |
-          docker run --rm --entrypoint /bin/bash \
-            ubuntu-desktop-tigervnc:22.04 \
-            -lc 'dpkg-query -W tigervnc-standalone-server && command -v tigervncserver'
+          docker run --rm --entrypoint /bin/bash ubuntu-desktop-platform:22.04 -ec '
+            for package in tigervnc-standalone-server tigervnc-common tigervnc-xorg-extension tigervnc-tools xfce4 xfce4-goodies xorg dbus-x11 x11-xserver-utils; do
+              test "$(dpkg-query -W -f="\${Status}" "$package")" = "install ok installed"
+              echo "Installed: $package"
+            done
+            command -v tigervncserver
+            command -v startxfce4
+            command -v dbus-launch
+            type -a vncserver || true
+          '
 
-      - name: Save image
+      - name: Export image and checksum
         run: |
-          docker image save \
-            --output ubuntu-desktop-tigervnc-22.04.tar \
-            ubuntu-desktop-tigervnc:22.04
+          docker image save --output ubuntu-desktop-platform-22.04.tar ubuntu-desktop-platform:22.04
+          sha256sum ubuntu-desktop-platform-22.04.tar > ubuntu-desktop-platform-22.04.tar.sha256
 
-      - name: Upload tar
+      - name: Upload archive
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-desktop-tigervnc-22.04
-          path: ubuntu-desktop-tigervnc-22.04.tar
+          name: ubuntu-desktop-platform-22.04
+          path: |
+            ubuntu-desktop-platform-22.04.tar
+            ubuntu-desktop-platform-22.04.tar.sha256
           retention-days: 1
           compression-level: 6
           if-no-files-found: error
