@@ -1,4 +1,4 @@
-name: Export Platform Ubuntu Desktop
+name: Build Ubuntu 22.04 XFCE TigerVNC
 
 on:
   workflow_dispatch:
@@ -7,19 +7,30 @@ permissions:
   contents: read
 
 jobs:
-  export:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Create Dockerfile
+      - name: Prepare image files
         shell: bash
         run: |
           mkdir -p image
+          cat > image/xstartup <<'EOF'
+          #!/bin/sh
+          unset SESSION_MANAGER
+          unset DBUS_SESSION_BUS_ADDRESS
+          exec dbus-launch --exit-with-session xfce4-session
+          EOF
+
           cat > image/Dockerfile <<'EOF'
-          FROM colinchang/ubuntu-desktop:latest
+          FROM ubuntu:22.04
+          ARG DEBIAN_FRONTEND=noninteractive
+          ENV LANG=C.UTF-8
+          ENV HOME=/root
           USER root
-          RUN apt-get update
-          RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+
+          RUN apt-get update \
+              && apt-get install -y --no-install-recommends \
                   tigervnc-standalone-server \
                   tigervnc-common \
                   tigervnc-xorg-extension \
@@ -31,39 +42,81 @@ jobs:
                   x11-xserver-utils \
                   xauth \
                   xfonts-base \
+                  xfce4-terminal \
+                  ca-certificates \
+                  procps \
+                  iproute2 \
               && apt-get clean \
               && rm -rf /var/lib/apt/lists/*
+
+          RUN mkdir -p /root/.vnc /etc/skel/.vnc \
+              && chmod 700 /root/.vnc /etc/skel/.vnc
+          COPY --chmod=0755 xstartup /root/.vnc/xstartup
+          COPY --chmod=0755 xstartup /etc/skel/.vnc/xstartup
+
+          WORKDIR /root
+          EXPOSE 5901
+          # The platform may override this command to start its desktop session.
+          # No password or unauthenticated VNC service is enabled in the image.
+          CMD ["sleep", "infinity"]
           EOF
 
-      - name: Build image
-        run: docker build --progress=plain --platform=linux/amd64 -t ubuntu-desktop-platform:22.04 ./image
+      - name: Build Linux amd64 image
+        run: docker build --progress=plain --platform=linux/amd64 -t ubuntu22-xfce-tigervnc:latest ./image
 
-      - name: Verify packages and desktop commands
+      - name: Verify installed packages
         shell: bash
         run: |
-          docker run --rm --entrypoint /bin/bash ubuntu-desktop-platform:22.04 -ec '
-            for package in tigervnc-standalone-server tigervnc-common tigervnc-xorg-extension tigervnc-tools xfce4 xfce4-goodies xorg dbus-x11 x11-xserver-utils; do
+          docker run --rm ubuntu22-xfce-tigervnc:latest bash -ec '
+            for package in tigervnc-standalone-server tigervnc-common tigervnc-xorg-extension xfce4 xfce4-goodies xorg dbus-x11 x11-xserver-utils; do
               test "$(dpkg-query -W -f="\${Status}" "$package")" = "install ok installed"
               echo "Installed: $package"
             done
+            command -v vncserver
             command -v tigervncserver
             command -v startxfce4
             command -v dbus-launch
-            type -a vncserver || true
+            test -z "$(dpkg --audit)"
           '
 
-      - name: Export image and checksum
+      - name: Test VNC and XFCE in an isolated container
+        shell: bash
         run: |
-          docker image save --output ubuntu-desktop-platform-22.04.tar ubuntu-desktop-platform:22.04
-          sha256sum ubuntu-desktop-platform-22.04.tar > ubuntu-desktop-platform-22.04.tar.sha256
+          # Authentication is disabled ONLY in this temporary test container.
+          # It binds to that container's loopback and publishes no ports.
+          docker run -d --name vnc-check --shm-size=512m \
+            ubuntu22-xfce-tigervnc:latest \
+            tigervncserver :9 -localhost yes -SecurityTypes None \
+            -geometry 1280x720 -depth 24 -fg
+          trap 'docker logs vnc-check; docker exec vnc-check bash -c "cat /root/.vnc/*.log" || true; docker rm -f vnc-check >/dev/null' EXIT
+          ready=0
+          for attempt in $(seq 1 30); do
+            if docker exec vnc-check bash -ec '
+              pgrep -x xfce4-session >/dev/null
+              exec 3<>/dev/tcp/127.0.0.1/5909
+              IFS= read -r -t 3 -N 3 header <&3
+              test "$header" = RFB
+            '; then
+              ready=1
+              break
+            fi
+            sleep 2
+          done
+          test "$ready" = 1
+          echo "XFCE session and VNC protocol check passed."
 
-      - name: Upload archive
+      - name: Export image
+        run: |
+          docker image save --output ubuntu22-xfce-tigervnc.tar ubuntu22-xfce-tigervnc:latest
+          sha256sum ubuntu22-xfce-tigervnc.tar > ubuntu22-xfce-tigervnc.tar.sha256
+
+      - name: Upload image archive
         uses: actions/upload-artifact@v4
         with:
-          name: ubuntu-desktop-platform-22.04
+          name: ubuntu22-xfce-tigervnc
           path: |
-            ubuntu-desktop-platform-22.04.tar
-            ubuntu-desktop-platform-22.04.tar.sha256
+            ubuntu22-xfce-tigervnc.tar
+            ubuntu22-xfce-tigervnc.tar.sha256
           retention-days: 1
           compression-level: 6
           if-no-files-found: error
