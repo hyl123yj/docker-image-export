@@ -18,9 +18,8 @@ jobs:
           cat > image/Dockerfile <<'EOF'
           FROM colinchang/ubuntu-desktop:latest
           USER root
-          RUN apt-get update \
-              && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
-              && DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          RUN apt-get update
+          RUN DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
                   tigervnc-standalone-server \
                   tigervnc-common \
                   tigervnc-xorg-extension \
@@ -37,7 +36,7 @@ jobs:
           EOF
 
       - name: Build image
-        run: docker build --platform=linux/amd64 -t ubuntu-desktop-platform:22.04 ./image
+        run: docker build --progress=plain --platform=linux/amd64 -t ubuntu-desktop-platform:22.04 ./image
 
       - name: Verify packages and desktop commands
         shell: bash
