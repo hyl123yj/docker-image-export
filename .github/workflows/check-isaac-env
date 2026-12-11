@@ -1,0 +1,23 @@
+#!/bin/bash
+# Read-only diagnostics; run from the terminal inside the VNC desktop.
+set -u
+printf '\nSystem\n'
+cat /etc/os-release
+printf '\nDisplay and driver capabilities\n'
+printf 'DISPLAY=%s\nNVIDIA_DRIVER_CAPABILITIES=%s\n' "${DISPLAY:-unset}" "${NVIDIA_DRIVER_CAPABILITIES:-unset}"
+printf '\nVNC commands and processes\n'
+type -a vncserver tigervncserver || true
+ps -eo user,pid,args | grep -E '[X]tigervnc|[X]vnc|[x]fce4-session' || true
+printf '\nNVIDIA GPU\n'
+if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi
+else
+    printf 'nvidia-smi is unavailable; check GPU assignment and runtime driver injection.\n'
+fi
+printf '\nNVIDIA library entries\n'
+ldconfig -p | grep -E 'lib(GLX_nvidia|EGL_nvidia|nvidia-encode|cuda)\.so' || true
+printf '\nVulkan devices (timeout: 30 seconds)\n'
+timeout 30s vulkaninfo --summary
+vulkan_status=$?
+printf '\nvulkaninfo exit status: %s\n' "$vulkan_status"
+exit "$vulkan_status"
