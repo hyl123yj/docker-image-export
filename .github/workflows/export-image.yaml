@@ -1,122 +1,162 @@
-name: Build Ubuntu 22.04 XFCE TigerVNC
-
-on:
-  workflow_dispatch:
-
+name: Build Ubuntu 24.04 Isaac Desktop
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - name: Prepare image files
-        shell: bash
-        run: |
-          mkdir -p image
-          cat > image/xstartup <<'EOF'
-          #!/bin/sh
-          unset SESSION_MANAGER
-          unset DBUS_SESSION_BUS_ADDRESS
-          exec dbus-launch --exit-with-session xfce4-session
-          EOF
+    - name: Prepare image files
+      shell: bash
+      run: |
+        mkdir -p image
+        cat > image/Dockerfile <<'IMAGE_FILE_EOF'
+        FROM ubuntu:24.04
 
-          cat > image/Dockerfile <<'EOF'
-          FROM ubuntu:22.04
-          ARG DEBIAN_FRONTEND=noninteractive
-          ENV LANG=C.UTF-8
-          ENV HOME=/root
-          USER root
+        ARG DEBIAN_FRONTEND=noninteractive
+        ENV LANG=C.UTF-8 HOME=/root
+        # The platform must assign the GPU and honor these driver capabilities.
+        # No NVIDIA kernel driver is installed in this application container.
+        ENV NVIDIA_DRIVER_CAPABILITIES=all
+        USER root
 
-          RUN apt-get update \
-              && apt-get install -y --no-install-recommends \
-                  tigervnc-standalone-server \
-                  tigervnc-common \
-                  tigervnc-xorg-extension \
-                  tigervnc-tools \
-                  xfce4 \
-                  xfce4-goodies \
-                  xorg \
-                  dbus-x11 \
-                  x11-xserver-utils \
-                  xauth \
-                  xfonts-base \
-                  xfce4-terminal \
-                  ca-certificates \
-                  procps \
-                  iproute2 \
-              && apt-get clean \
-              && rm -rf /var/lib/apt/lists/*
+        # School-required desktop packages. All VNC packages are from one Ubuntu
+        # TigerVNC distribution; no second VNC implementation or startup manager.
+        RUN apt-get update \
+            && apt-get install -y --no-install-recommends \
+                tigervnc-standalone-server \
+                tigervnc-common \
+                tigervnc-xorg-extension \
+                tigervnc-tools \
+                xfce4 xfce4-goodies xorg dbus-x11 x11-xserver-utils \
+                xfce4-terminal xauth xfonts-base \
+                ca-certificates curl gpgv unzip procps iproute2 \
+                libatomic1 libegl1 libgl1 libglu1-mesa libglx0 libgomp1 \
+                libsm6 libxi6 libxrandr2 libxt6t64 libglib2.0-0t64 libnghttp2-14 \
+                libvulkan1 vulkan-tools mesa-utils \
+                libx11-6 libxext6 libxrender1 libxfixes3 libxcursor1 \
+                libxinerama1 libxcomposite1 libxdamage1 \
+                libxkbcommon0 libxkbcommon-x11-0 libasound2t64 libnss3 \
+            && apt-get clean \
+            && rm -rf /var/lib/apt/lists/*
 
-          RUN mkdir -p /root/.vnc /etc/skel/.vnc \
-              && chmod 700 /root/.vnc /etc/skel/.vnc
-          COPY --chmod=0755 xstartup /root/.vnc/xstartup
-          COPY --chmod=0755 xstartup /etc/skel/.vnc/xstartup
+        # NVIDIA loader configuration follows the Isaac Sim 6.0.1 container layout.
+        # Actual NVIDIA libraries are supplied by the platform at container creation.
+        # Do not force VK_DRIVER_FILES globally: the runtime can provide its own ICDs.
+        RUN mkdir -p /usr/share/glvnd/egl_vendor.d /etc/vulkan/icd.d \
+            && printf '%s\n' '{"file_format_version":"1.0.0","ICD":{"library_path":"libEGL_nvidia.so.0"}}' > /usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+            && printf '%s\n' '{"file_format_version":"1.0.0","ICD":{"library_path":"libGLX_nvidia.so.0","api_version":"1.3.194"}}' > /etc/vulkan/icd.d/nvidia_icd.json
 
-          WORKDIR /root
-          EXPOSE 5901
-          # The platform may override this command to start its desktop session.
-          # No password or unauthenticated VNC service is enabled in the image.
-          CMD ["sleep", "infinity"]
-          EOF
+        RUN mkdir -p /root/.vnc /etc/skel/.vnc \
+            && chmod 700 /root/.vnc /etc/skel/.vnc
+        COPY --chmod=0755 xstartup /root/.vnc/xstartup
+        COPY --chmod=0755 xstartup /etc/skel/.vnc/xstartup
+        COPY --chmod=0755 check-isaac-env /usr/local/bin/check-isaac-env
 
-      - name: Build Linux amd64 image
-        run: docker build --progress=plain --platform=linux/amd64 -t ubuntu22-xfce-tigervnc:latest ./image
-
-      - name: Verify installed packages
-        shell: bash
-        run: |
-          docker run --rm ubuntu22-xfce-tigervnc:latest bash -ec '
-            for package in tigervnc-standalone-server tigervnc-common tigervnc-xorg-extension xfce4 xfce4-goodies xorg dbus-x11 x11-xserver-utils; do
-              test "$(dpkg-query -W -f="\${Status}" "$package")" = "install ok installed"
-              echo "Installed: $package"
-            done
-            command -v vncserver
-            command -v tigervncserver
-            command -v startxfce4
-            command -v dbus-launch
-            test -z "$(dpkg --audit)"
-          '
-
-      - name: Test VNC and XFCE in an isolated container
-        shell: bash
-        run: |
-          # Authentication is disabled ONLY in this temporary test container.
-          # It binds to that container's loopback and publishes no ports.
-          docker run -d --name vnc-check --shm-size=512m \
-            ubuntu22-xfce-tigervnc:latest \
-            tigervncserver :9 -localhost yes -SecurityTypes None \
-            -geometry 1280x720 -depth 24 -fg
-          trap 'docker logs vnc-check; docker exec vnc-check bash -c "cat /root/.vnc/*.log" || true; docker rm -f vnc-check >/dev/null' EXIT
-          ready=0
-          for attempt in $(seq 1 30); do
-            if docker exec vnc-check bash -ec '
-              pgrep -x xfce4-session >/dev/null
-              exec 3<>/dev/tcp/127.0.0.1/5909
-              IFS= read -r -t 3 -N 3 header <&3
-              test "$header" = RFB
-            '; then
-              ready=1
-              break
-            fi
-            sleep 2
+        WORKDIR /root
+        EXPOSE 5901
+        # The school platform starts the desktop. Do not start a second VNC process.
+        # No password is embedded, and no unauthenticated service starts by default.
+        CMD ["sleep", "infinity"]
+        IMAGE_FILE_EOF
+        cat > image/xstartup <<'IMAGE_FILE_EOF'
+        #!/bin/sh
+        unset SESSION_MANAGER
+        unset DBUS_SESSION_BUS_ADDRESS
+        exec dbus-launch --exit-with-session xfce4-session
+        IMAGE_FILE_EOF
+        cat > image/check-isaac-env <<'IMAGE_FILE_EOF'
+        #!/bin/bash
+        # Read-only diagnostics; run from the terminal inside the VNC desktop.
+        set -u
+        printf '\nSystem\n'
+        cat /etc/os-release
+        printf '\nDisplay and driver capabilities\n'
+        printf 'DISPLAY=%s\nNVIDIA_DRIVER_CAPABILITIES=%s\n' "${DISPLAY:-unset}" "${NVIDIA_DRIVER_CAPABILITIES:-unset}"
+        printf '\nVNC commands and processes\n'
+        type -a vncserver tigervncserver || true
+        ps -eo user,pid,args | grep -E '[X]tigervnc|[X]vnc|[x]fce4-session' || true
+        printf '\nNVIDIA GPU\n'
+        if command -v nvidia-smi >/dev/null 2>&1; then
+            nvidia-smi
+        else
+            printf 'nvidia-smi is unavailable; check GPU assignment and runtime driver injection.\n'
+        fi
+        printf '\nNVIDIA library entries\n'
+        ldconfig -p | grep -E 'lib(GLX_nvidia|EGL_nvidia|nvidia-encode|cuda)\.so' || true
+        printf '\nVulkan devices (timeout: 30 seconds)\n'
+        timeout 30s vulkaninfo --summary
+        vulkan_status=$?
+        printf '\nvulkaninfo exit status: %s\n' "$vulkan_status"
+        exit "$vulkan_status"
+        IMAGE_FILE_EOF
+    - name: Build Linux amd64 image
+      run: docker build --progress=plain --platform=linux/amd64 -t ubuntu24-isaac-desktop:latest ./image
+    - name: Verify school packages, runtime libraries and one VNC implementation
+      shell: bash
+      run: |
+        docker run --rm ubuntu24-isaac-desktop:latest bash -ec '
+          for package in tigervnc-standalone-server tigervnc-common tigervnc-xorg-extension xfce4 xfce4-goodies xorg dbus-x11 x11-xserver-utils libatomic1 libegl1 libgl1 libglu1-mesa libglx0 libgomp1 libsm6 libxi6 libxrandr2 libxt6t64 libglib2.0-0t64 libnghttp2-14 libvulkan1; do
+            test "$(dpkg-query -W -f="\${Status}" "$package")" = "install ok installed"
+            echo "Installed: $package"
           done
-          test "$ready" = 1
-          echo "XFCE session and VNC protocol check passed."
-
-      - name: Export image
-        run: |
-          docker image save --output ubuntu22-xfce-tigervnc.tar ubuntu22-xfce-tigervnc:latest
-          sha256sum ubuntu22-xfce-tigervnc.tar > ubuntu22-xfce-tigervnc.tar.sha256
-
-      - name: Upload image archive
-        uses: actions/upload-artifact@v4
-        with:
-          name: ubuntu22-xfce-tigervnc
-          path: |
-            ubuntu22-xfce-tigervnc.tar
-            ubuntu22-xfce-tigervnc.tar.sha256
-          retention-days: 1
-          compression-level: 6
-          if-no-files-found: error
+          command -v vncserver
+          command -v tigervncserver
+          command -v startxfce4
+          command -v dbus-launch
+          test -z "$(dpkg --audit)"
+        '
+        docker run --rm ubuntu24-isaac-desktop:latest bash -ec '
+          . /etc/os-release
+          test "$VERSION_ID" = 24.04
+          test "$(readlink -f "$(command -v vncserver)")" = /usr/bin/tigervncserver
+          for unwanted in tightvncserver x11vnc kasmvncserver; do
+            if command -v "$unwanted" >/dev/null 2>&1; then
+              echo "Unexpected VNC implementation: $unwanted" >&2
+              exit 1
+            fi
+          done
+          test -x /usr/local/bin/check-isaac-env
+        '
+    - name: Test VNC and XFCE in an isolated container
+      shell: bash
+      run: |
+        # Authentication is disabled ONLY in this temporary test container.
+        # It binds to that container's loopback and publishes no ports.
+        docker run -d --name vnc-check --shm-size=512m \
+          ubuntu24-isaac-desktop:latest \
+          tigervncserver :9 -localhost yes -SecurityTypes None \
+          -geometry 1280x720 -depth 24 -fg
+        trap 'docker logs vnc-check; docker exec vnc-check bash -c "cat /root/.vnc/*.log" || true; docker rm -f vnc-check >/dev/null' EXIT
+        ready=0
+        for attempt in $(seq 1 30); do
+          if docker exec vnc-check bash -ec '
+            test "$(pgrep -xc Xtigervnc)" = 1
+            pgrep -x xfce4-session >/dev/null
+            exec 3<>/dev/tcp/127.0.0.1/5909
+            IFS= read -r -t 3 -N 3 header <&3
+            test "$header" = RFB
+          '; then
+            ready=1
+            break
+          fi
+          sleep 2
+        done
+        test "$ready" = 1
+        echo "XFCE session and VNC protocol check passed."
+    - name: Export image
+      run: |
+        docker image save --output ubuntu24-isaac-desktop.tar ubuntu24-isaac-desktop:latest
+        sha256sum ubuntu24-isaac-desktop.tar > ubuntu24-isaac-desktop.tar.sha256
+    - name: Upload image archive
+      uses: actions/upload-artifact@v4
+      with:
+        name: ubuntu24-isaac-desktop
+        path: |
+          ubuntu24-isaac-desktop.tar
+          ubuntu24-isaac-desktop.tar.sha256
+        retention-days: 1
+        compression-level: 6
+        if-no-files-found: error
+'on':
+  workflow_dispatch: null
